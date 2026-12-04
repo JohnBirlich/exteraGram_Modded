@@ -1,0 +1,194 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v13.2.2.1)"
+        required: true
+        default: "v13.2.2.1"
+        type: string
+      prerelease:
+        description: "Mark release as pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Python SDK unit tests
+        run: python -m unittest discover -s plugins-pysdk/tests -v
+
+  build-apks:
+    name: Build Release APKs
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;29.0.14206865
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure API_KEYS and Keystore
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+          MAPS_V2_API: ${{ secrets.MAPS_V2_API }}
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEY_STORE_PASSWORD: ${{ secrets.SIGNING_KEY_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > TMessagesProj/config/exteraGram.jks
+            STORE_PW="$SIGNING_KEY_STORE_PASSWORD"
+            KEY_ALIAS="$SIGNING_KEY_ALIAS"
+            KEY_PW="$SIGNING_KEY_PASSWORD"
+          else
+            echo "SIGNING_KEYSTORE_BASE64 not set; generating temporary CI signing keystore for installable APKs."
+            STORE_PW="extera_ci_store_pass"
+            KEY_ALIAS="extera_ci"
+            KEY_PW="extera_ci_key_pass"
+            keytool -genkeypair -v \
+              -keystore TMessagesProj/config/exteraGram.jks \
+              -storepass "$STORE_PW" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PW" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -dname "CN=exteraGram Modded CI, O=exteraGram, C=US"
+          fi
+
+          cat > API_KEYS <<EOF
+          APP_ID=${APP_ID:-0}
+          APP_HASH="${APP_HASH:-}"
+          MAPS_V2_API=${MAPS_V2_API:-}
+          SIGNING_KEY_STORE_PASSWORD=$STORE_PW
+          SIGNING_KEY_ALIAS=$KEY_ALIAS
+          SIGNING_KEY_PASSWORD=$KEY_PW
+          EOF
+
+      - name: Run Android JVM Unit Tests
+        env:
+          BUILD_PYTHON: python3.11
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build Full & Lite Release APKs
+        env:
+          BUILD_PYTHON: python3.11
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./gradlew \
+            :TMessagesProj:assembleFullAfatRelease \
+            :TMessagesProj:assembleLiteAfatRelease \
+            :TMessagesProj:assembleFullArm64Release \
+            :TMessagesProj:assembleLiteArm64Release \
+            --no-daemon --stacktrace
+
+      - name: Collect APKs and generate SHA256SUMS
+        run: |
+          mkdir -p release-assets
+          find TMessagesProj/build/outputs/apk -type f -name "*.apk" -exec cp -v {} release-assets/ \;
+          (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Upload APK build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: exteragram-apks
+          path: release-assets/*
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          PRERELEASE_FLAG=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          cat > /tmp/release-notes.md <<'EOF'
+          ### exteraGram_Modded Release
+
+          #### Security & Stability Fixes
+          - **Python Plugins SDK (`plugins-pysdk`)**: blocked path traversal in Elyx dev server (`_resolve_plugin_path`), fixed directory creation for file sync events, removed duplicate recursive directory scan, fixed split multibyte UTF-8 socket decoding, eliminated server startup race condition, and guarded missing engine/class teardown hooks.
+          - **AI & Networking (`AiConfig`, `ProxyDns`)**: encrypted AI service API keys via Android Keystore (`AES/GCM/NoPadding`) with legacy migration, synchronized DoH listener initialization, and added strict DNS response bounds/unsigned parsing checks.
+          - **AdBlock (`AdBlockManager`, `SubscriptionsManager`, `WebAdBlocker`)**: cleared stale callbacks on init failure, enforced HTTPS-only filter list redirects, switched cache filenames to SHA-256 with legacy migration, optimized rule counting, and switched JS bridge naming to `SecureRandom`.
+          - **Plugins Watchdog, Pip & JNI (`PipController`, `PluginsWatchdog`, `NativeCrashHandler`, `native_crash_handler.cpp`, `AnalyzerLoader.c`)**: serialized dependency registry mutations, replaced single-slot per-thread watchdog state with a per-thread call stack, added `.elyx` cleanup on forced deletion, synchronized crash-flag preference commits, added JNI null/cleanup guards, and ensured unique dynamic library sonames.
+          - **Backups & Config (`InvisibleEncryptor`, `PreferencesUtils`, `RemoteUtils`, `AppUtils`)**: fixed empty-string round-tripping, added null guards on backup/config parsing, and hardened version comparisons against pre-release suffixes.
+
+          #### Included Variants
+          - `exteraGram-full-universal-*.apk` — Full build with embedded Python Plugins SDK (armeabi-v7a + arm64-v8a)
+          - `exteraGram-lite-universal-*.apk` — Lite build without Python engine (armeabi-v7a + arm64-v8a)
+          - `exteraGram-full-arm64-v8a-*.apk` — Full build (arm64-v8a)
+          - `exteraGram-lite-arm64-v8a-*.apk` — Lite build (arm64-v8a)
+          - `SHA256SUMS.txt` — SHA-256 checksums
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "exteraGram_Modded $VERSION" \
+              --notes-file /tmp/release-notes.md \
+              --target "${{ github.sha }}" \
+              $PRERELEASE_FLAG
+          fi

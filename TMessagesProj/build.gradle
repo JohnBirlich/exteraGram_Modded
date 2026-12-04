@@ -94,6 +94,27 @@ android {
     if (project.rootProject.file('API_KEYS').exists()) {
         localProperties.load(project.rootProject.file('API_KEYS').newDataInputStream())
     }
+    def getConfigProperty = { String key, String defaultValue ->
+        def value = localProperties.getProperty(key)
+        if (value == null || value.trim().isEmpty()) {
+            value = System.getenv(key)
+        }
+        return (value != null && !value.trim().isEmpty()) ? value.trim() : defaultValue
+    }
+    def toJavaStringLiteral = { String raw ->
+        if (raw.startsWith('"') && raw.endsWith('"') && raw.length() >= 2) {
+            return raw
+        }
+        return '"' + raw.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    }
+    def releaseKeystore = file("config/exteraGram.jks")
+    def signingStorePassword = getConfigProperty("SIGNING_KEY_STORE_PASSWORD", "")
+    def signingKeyAlias = getConfigProperty("SIGNING_KEY_ALIAS", "")
+    def signingKeyPassword = getConfigProperty("SIGNING_KEY_PASSWORD", "")
+    def hasReleaseSigning = releaseKeystore.exists() &&
+            !signingStorePassword.isEmpty() &&
+            !signingKeyAlias.isEmpty() &&
+            !signingKeyPassword.isEmpty()
 
     defaultConfig {
         applicationId = APP_PACKAGE
@@ -107,12 +128,12 @@ android {
         }
 
         // Obtain your own keys at: https://core.telegram.org/api/obtaining_api_id
-        buildConfigField 'int', 'APP_ID', localProperties.getProperty("APP_ID")
-        buildConfigField 'String', 'APP_HASH', localProperties.getProperty("APP_HASH")
+        buildConfigField 'int', 'APP_ID', getConfigProperty("APP_ID", "0")
+        buildConfigField 'String', 'APP_HASH', toJavaStringLiteral(getConfigProperty("APP_HASH", ""))
         buildConfigField 'boolean', 'DEBUG_PRIVATE_VERSION', 'false'
 
         // Google Console: https://console.cloud.google.com/google/maps-apis/credentials
-        resValue 'string', 'MAPS_V2_API', localProperties.getProperty("MAPS_V2_API")
+        resValue 'string', 'MAPS_V2_API', getConfigProperty("MAPS_V2_API", "").replaceAll('^"|"$', '')
 
         vectorDrawables.generatedDensities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi']
         multiDexEnabled = true
@@ -158,11 +179,17 @@ android {
 
     signingConfigs {
         release {
-            storeFile file("config/exteraGram.jks")
-            storePassword localProperties.getProperty("SIGNING_KEY_STORE_PASSWORD")
-            keyAlias localProperties.getProperty("SIGNING_KEY_ALIAS")
-            keyPassword localProperties.getProperty("SIGNING_KEY_PASSWORD")
+            if (hasReleaseSigning) {
+                storeFile releaseKeystore
+                storePassword signingStorePassword
+                keyAlias signingKeyAlias
+                keyPassword signingKeyPassword
+            }
         }
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
     }
 
     packagingOptions {
@@ -179,7 +206,7 @@ android {
         debug {
             debuggable false
             jniDebuggable false
-            signingConfig signingConfigs.release
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
             shrinkResources false
             multiDexEnabled true
@@ -192,7 +219,7 @@ android {
 
         release {
             jniDebuggable false
-            signingConfig signingConfigs.release
+            signingConfig hasReleaseSigning ? signingConfigs.release : null
             minifyEnabled true
             shrinkResources true
             multiDexEnabled true
@@ -418,6 +445,9 @@ dependencies {
     implementation "io.github.immat0x1:simplifiles:0.1.6"
 
     compileOnly 'org.checkerframework:checker-qual:4.4.0'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 
     constraints {
         implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.3.20") { because("part of kotlin-stdlib") }

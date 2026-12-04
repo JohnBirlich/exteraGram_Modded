@@ -26,12 +26,13 @@ import com.exteragram.messenger.adblock.backend.AdBlockManager;
 import com.exteragram.messenger.adblock.interop.AdBlock;
 
 import org.json.JSONObject;
-import org.telegram.messenger.Utilities;
 
+import java.security.SecureRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class WebAdBlocker {
     public static final int PAGE_BLOCKED_STATUS = 590;
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private static final String COSMETIC_SCRIPT = """
             (function() {
@@ -111,7 +112,7 @@ public class WebAdBlocker {
 
     public WebAdBlocker(WebView webView) {
         this.webView = webView;
-        this.bridgeName = "_" + Long.toHexString(Utilities.fastRandom.nextLong());
+        this.bridgeName = "_" + Long.toHexString(SECURE_RANDOM.nextLong());
         webView.addJavascriptInterface(this, bridgeName);
         AdBlockManager.initialize();
     }

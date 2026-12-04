@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <jni.h>
 #include <linux/memfd.h>
+#include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -102,8 +104,13 @@ Java_com_exteragram_messenger_plugins_analyzer_AnalyzerNative_loadUpdate(
         return JNI_FALSE;
     }
 
+    static atomic_uint load_counter = 0;
+    char soname[64];
+    unsigned int seq = atomic_fetch_add(&load_counter, 1);
+    snprintf(soname, sizeof(soname), "libextera_analyzer_ota_%u.so", seq);
+
     const android_dlextinfo info = {.flags = ANDROID_DLEXT_USE_LIBRARY_FD, .library_fd = fd};
-    void *library = android_dlopen_ext("libextera_analyzer_ota.so", RTLD_NOW | RTLD_LOCAL, &info);
+    void *library = android_dlopen_ext(soname, RTLD_NOW | RTLD_LOCAL, &info);
     close(fd);
     if (library == NULL) {
         return JNI_FALSE;
@@ -117,5 +124,9 @@ Java_com_exteragram_messenger_plugins_analyzer_AnalyzerNative_loadUpdate(
         dlclose(library);
         return JNI_FALSE;
     }
-    return (*env)->RegisterNatives(env, clazz, methods, sizeof(methods) / sizeof(methods[0])) == JNI_OK;
+    if ((*env)->RegisterNatives(env, clazz, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) {
+        dlclose(library);
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }

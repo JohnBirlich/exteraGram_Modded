@@ -58,6 +58,7 @@ object PipController {
 
     private val registry: RegistryMap = ConcurrentHashMap()
     private val installLocks = ConcurrentHashMap<String, Any>()
+    private val registryLock = Any()
     private val wheelArchivePolicy = SecurityPolicy.builder()
         .maxEntries(50_000)
         .maxTotalUncompressedSize(500L * 1024L * 1024L)
@@ -187,7 +188,7 @@ object PipController {
     ): List<String> {
         val paths = mutableListOf<String>()
         val installed = mutableSetOf<Pair<String, String>>()
-        val registrySnapshot = snapshotRegistry()
+        val registrySnapshot = synchronized(registryLock) { snapshotRegistry() }
 
         try {
             for (req in requirements) {
@@ -203,20 +204,22 @@ object PipController {
                 resolveAndInstall(normalizedPkg, specs, installed, pluginId, delegate)
             }
 
-            updateRegistryForPlugin(pluginId, installed)
+            synchronized(registryLock) {
+                updateRegistryForPlugin(pluginId, installed)
 
-            for ((pkg, version) in installed) {
-                paths.add(getLibPath(pkg, version).absolutePath)
+                for ((pkg, version) in installed) {
+                    paths.add(getLibPath(pkg, version).absolutePath)
+                }
+
+                saveRegistry()
             }
-
-            saveRegistry()
         } catch (e: Exception) {
             FileLog.e("PipController: Failed to install dependencies for $pluginId: $requirements", e)
-            restoreRegistry(registrySnapshot)
-            removeOrphanedDirectories()
+            synchronized(registryLock) {
+                restoreRegistry(registrySnapshot)
+                removeOrphanedDirectories()
+            }
             throw e
-        } finally {
-            installLocks.clear()
         }
 
         return paths
@@ -389,30 +392,32 @@ object PipController {
     }
 
     fun uninstallDependencies(pluginId: String) {
-        var changed = false
-        val toRemove = mutableListOf<Pair<String, String>>()
+        synchronized(registryLock) {
+            var changed = false
+            val toRemove = mutableListOf<Pair<String, String>>()
 
-        registry.forEach { (pkg, versions) ->
-            versions.forEach { (version, plugins) ->
-                if (plugins.remove(pluginId)) {
-                    changed = true
-                    if (plugins.isEmpty()) {
-                        toRemove.add(pkg to version)
+            registry.forEach { (pkg, versions) ->
+                versions.forEach { (version, plugins) ->
+                    if (plugins.remove(pluginId)) {
+                        changed = true
+                        if (plugins.isEmpty()) {
+                            toRemove.add(pkg to version)
+                        }
                     }
                 }
             }
-        }
 
-        toRemove.forEach { (pkg, version) ->
-            registry[pkg]?.remove(version)
-            if (registry[pkg]?.isEmpty() == true) {
-                registry.remove(pkg)
+            toRemove.forEach { (pkg, version) ->
+                registry[pkg]?.remove(version)
+                if (registry[pkg]?.isEmpty() == true) {
+                    registry.remove(pkg)
+                }
+                deletePackage(pkg, version)
             }
-            deletePackage(pkg, version)
-        }
 
-        if (changed) {
-            saveRegistry()
+            if (changed) {
+                saveRegistry()
+            }
         }
     }
 

@@ -1,0 +1,10 @@
+# Copy this file to `API_KEYS` at the repository root and fill in your credentials.
+# Obtain APP_ID and APP_HASH at https://core.telegram.org/api/obtaining_api_id
+APP_ID=0
+APP_HASH=""
+MAPS_V2_API=
+
+# Release keystore configuration (place keystore at TMessagesProj/config/exteraGram.jks)
+SIGNING_KEY_STORE_PASSWORD=
+SIGNING_KEY_ALIAS=
+SIGNING_KEY_PASSWORD=

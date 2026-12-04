@@ -36,9 +36,14 @@ public class InvisibleEncryptor {
 
     private static int toNum(String encoded) {
         int number = 0;
+        int base = CHARACTERS.length();
         for (int i = 0; i < encoded.length(); i++) {
-            int index = encoded.length() - i - 1;
-            number = (int) (number + (CHARACTERS.indexOf(encoded.substring(index, index + 1)) * Math.pow(CHARACTERS.length(), i)));
+            char ch = encoded.charAt(i);
+            int digit = CHARACTERS.indexOf(ch);
+            if (digit < 0) {
+                throw new IllegalArgumentException("Unexpected character in encoded payload");
+            }
+            number = number * base + digit;
         }
         return number;
     }
@@ -46,6 +51,9 @@ public class InvisibleEncryptor {
     public static String encode(@NonNull String source) {
         try {
             byte[] bytes = source.getBytes(StandardCharsets.UTF_8);
+            if (bytes.length == 0) {
+                return "  ";
+            }
             String[] plainText = new String[bytes.length];
             for (int i = 0; i < plainText.length; i++) {
                 plainText[i] = toStr(bytes[i] & 255);
@@ -59,7 +67,11 @@ public class InvisibleEncryptor {
 
     public static String decode(@NonNull String source) {
         try {
-            String[] encodedText = source.replaceFirst("^" + "  ", "").split(" ");
+            String stripped = source.replaceFirst("^" + "  ", "");
+            if (stripped.isEmpty()) {
+                return "";
+            }
+            String[] encodedText = stripped.split(" ", -1);
             byte[] plainText = new byte[encodedText.length];
             for (int i = 0; i < plainText.length; i++) {
                 plainText[i] = (byte) toNum(encodedText[i]);

@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import stubs
 
 stubs.install("_sdk_version", "android_utils", "base_plugin", "log_utils")
+stubs.install_missing("PIL", "requests", "yaml", "packaging")
 
 import elyxcore._importer as importer_module  # noqa: E402
 import elyxcore._plugin as plugin_module  # noqa: E402
