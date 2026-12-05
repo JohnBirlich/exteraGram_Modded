@@ -18,5 +18,7 @@ public class InvisibleEncryptorTest {
     public void decode_returnsOriginalOnMalformedInput() {
         String malformed = "not-invisible-data";
         assertEquals(malformed, InvisibleEncryptor.decode(malformed));
+        String prefixedMalformed = "\u2001\u2002invalid";
+        assertEquals(prefixedMalformed, InvisibleEncryptor.decode(prefixedMalformed));
     }
 }

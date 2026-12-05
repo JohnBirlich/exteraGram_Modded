@@ -18,6 +18,7 @@ import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 
 import java.nio.charset.StandardCharsets;
@@ -60,14 +61,19 @@ public class InvisibleEncryptor {
             }
             return "  " + String.join(" ", plainText);
         } catch (Exception e) {
-            FileLog.e(e);
+            if (ApplicationLoader.applicationContext != null) {
+                FileLog.e(e);
+            }
             return source;
         }
     }
 
     public static String decode(@NonNull String source) {
+        if (!source.startsWith("  ")) {
+            return source;
+        }
         try {
-            String stripped = source.replaceFirst("^" + "  ", "");
+            String stripped = source.substring("  ".length());
             if (stripped.isEmpty()) {
                 return "";
             }
@@ -78,7 +84,9 @@ public class InvisibleEncryptor {
             }
             return new String(plainText, StandardCharsets.UTF_8);
         } catch (Exception e) {
-            FileLog.e(e);
+            if (ApplicationLoader.applicationContext != null) {
+                FileLog.e(e);
+            }
             return source;
         }
     }

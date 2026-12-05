@@ -105,9 +105,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo "### Android JVM Unit Tests Failure Tail"
+            echo "### Android JVM Unit Tests Failure Details"
             echo '```text'
-            tail -n 120 /tmp/gradle-test.log || true
+            find TMessagesProj/build/test-results -name "TEST-*.xml" -exec grep -l -E "<failure|<error" {} + | xargs -r head -n 120 || true
+            echo "---"
+            tail -n 80 /tmp/gradle-test.log || true
             echo '```'
           } > /tmp/failure-comment.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/failure-comment.md
