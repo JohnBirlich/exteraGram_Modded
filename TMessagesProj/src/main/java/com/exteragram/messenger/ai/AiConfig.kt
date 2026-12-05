@@ -16,6 +16,8 @@
 package com.exteragram.messenger.ai
 
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.exteragram.messenger.GSON
 import com.exteragram.messenger.editor as exteraEditor
@@ -30,6 +32,12 @@ import com.google.gson.reflect.TypeToken
 import org.telegram.messenger.FileLog
 import org.telegram.messenger.UserConfig
 import androidx.core.content.edit
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 @JvmField
 val DEFAULT_SERVICE = Service("default", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash", null)
@@ -73,14 +81,65 @@ private fun migrateLegacyConfig() {
 
 fun ensureConfigMigrated() = legacyConfigMigrated
 
+private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+private const val KEYSTORE_ALIAS = "extera_ai_keys_v1"
+private const val ENCRYPTED_PREFIX = "enc:v1:"
+private const val GCM_IV_LENGTH = 12
+private const val GCM_TAG_BITS = 128
+
+private fun getOrCreateAiSecretKey(): SecretKey {
+    val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+    val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+    if (existing != null) {
+        return existing
+    }
+    val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+    keyGenerator.init(
+        KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+    )
+    return keyGenerator.generateKey()
+}
+
 fun encrypt(text: String?): String? {
     if (text.isNullOrEmpty()) return null
-    return Base64.encodeToString(text.toByteArray(), Base64.DEFAULT)
+    if (text.startsWith(ENCRYPTED_PREFIX)) return text
+    return try {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAiSecretKey())
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(text.toByteArray(StandardCharsets.UTF_8))
+        val combined = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+        ENCRYPTED_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+    } catch (e: Exception) {
+        FileLog.e("Failed to encrypt AI key", e)
+        text
+    }
 }
 
 fun decrypt(text: String?): String? {
     if (text.isNullOrEmpty()) return null
-    return String(Base64.decode(text, Base64.DEFAULT))
+    if (!text.startsWith(ENCRYPTED_PREFIX)) return text
+    return try {
+        val combined = Base64.decode(text.substring(ENCRYPTED_PREFIX.length), Base64.NO_WRAP)
+        if (combined.size <= GCM_IV_LENGTH) return null
+        val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
+        val ciphertext = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateAiSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+    } catch (e: Exception) {
+        FileLog.e("Failed to decrypt AI key", e)
+        null
+    }
 }
 
 var saveHistory by BooleanPref(true)
@@ -153,6 +212,14 @@ fun getServices(): ArrayList<Service> {
             if (service.ensureId()) {
                 changed = true
             }
+            val rawKey = service.key
+            if (!rawKey.isNullOrEmpty()) {
+                if (rawKey.startsWith(ENCRYPTED_PREFIX)) {
+                    service.key = decrypt(rawKey)
+                } else {
+                    changed = true
+                }
+            }
         }
         if (changed) {
             saveServices(services)
@@ -165,7 +232,13 @@ fun getServices(): ArrayList<Service> {
 }
 
 fun saveServices(services: ArrayList<Service>) {
-    editor.putString("services", GSON.toJson(services)).apply()
+    val encryptedCopy = ArrayList<Service>(services.size)
+    for (service in services) {
+        val copy = Service(service.id, service.url, service.model, encrypt(service.key), service.isReasoningEnabled)
+        copy.kind = service.kind
+        encryptedCopy.add(copy)
+    }
+    editor.putString("services", GSON.toJson(encryptedCopy)).apply()
 }
 
 fun saveRoles(roles: ArrayList<Role>) {

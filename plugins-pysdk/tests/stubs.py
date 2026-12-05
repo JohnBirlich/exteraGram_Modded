@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.abc
 import importlib.machinery
+import importlib.util
 import sys
 import types
 from pathlib import Path
@@ -74,7 +75,7 @@ class StubFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         self.names = names
 
     def find_spec(self, fullname, path, target=None):
-        if fullname.split(".")[0] in JAVA_ROOTS or fullname in self.names:
+        if fullname.split(".")[0] in JAVA_ROOTS or fullname in self.names or fullname.split(".")[0] in self.names:
             return importlib.machinery.ModuleSpec(fullname, self, is_package=True)
         return None
 
@@ -91,3 +92,12 @@ def install(*sdk_stubs: str) -> None:
     if str(SRC) not in sys.path:
         sys.path.insert(0, str(SRC))
     sys.meta_path.insert(0, StubFinder(set(sdk_stubs)))
+
+
+def install_missing(*module_names: str) -> None:
+    missing = {
+        name for name in module_names
+        if importlib.util.find_spec(name.split(".")[0]) is None
+    }
+    if missing:
+        sys.meta_path.append(StubFinder(missing))

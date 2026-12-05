@@ -15,7 +15,6 @@
 package com.exteragram.messenger.plugins.utils
 
 import android.app.Activity
-import androidx.core.content.edit
 import org.telegram.messenger.ApplicationLoader
 import org.telegram.messenger.FileLog
 import java.io.File
@@ -35,8 +34,9 @@ object NativeCrashHandler {
                 "plugin_settings",
                 Activity.MODE_PRIVATE
             )
-            preferences.edit { putBoolean("had_crash", true) }
-            flagFile.delete()
+            if (preferences.edit().putBoolean("had_crash", true).commit()) {
+                flagFile.delete()
+            }
         }
     }
 

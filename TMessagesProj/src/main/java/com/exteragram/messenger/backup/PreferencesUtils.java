@@ -552,6 +552,9 @@ public class PreferencesUtils {
 
         AiConfig.ensureConfigMigrated();
         JsonObject jsonObject = getJsonObject(backupFile);
+        if (jsonObject == null) {
+            return;
+        }
 
         for (String config : configs) {
             importConfig(jsonObject, config);

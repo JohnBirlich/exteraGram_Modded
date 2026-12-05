@@ -1,0 +1,8 @@
+# Runtime dependencies mirrored from TMessagesProj/gradle/extera-python.gradle
+beautifulsoup4
+debugpy
+lxml
+packaging
+pillow
+PyYAML
+requests

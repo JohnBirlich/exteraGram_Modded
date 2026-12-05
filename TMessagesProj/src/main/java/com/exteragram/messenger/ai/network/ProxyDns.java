@@ -43,6 +43,7 @@ public class ProxyDns implements Dns {
     private final OkHttpClient client;
     private volatile String cachedUrl;
     private volatile boolean listenerInitialized = false;
+    private final Object listenerLock = new Object();
     /**
      * @noinspection FieldCanBeLocal
      */
@@ -56,16 +57,21 @@ public class ProxyDns implements Dns {
     }
 
     private void initializeListener() {
-        if (!listenerInitialized) {
-            RemoteUtils.initCached();
-            if (RemoteUtils.sharedPreferences != null) {
-                changeListener = (prefs, key) -> {
-                    if (RemoteUtils.DNS_URL.equals(key)) {
-                        cachedUrl = null;
-                    }
-                };
-                RemoteUtils.sharedPreferences.registerOnSharedPreferenceChangeListener(changeListener);
-                listenerInitialized = true;
+        if (listenerInitialized) {
+            return;
+        }
+        synchronized (listenerLock) {
+            if (!listenerInitialized) {
+                RemoteUtils.initCached();
+                if (RemoteUtils.sharedPreferences != null) {
+                    changeListener = (prefs, key) -> {
+                        if (RemoteUtils.DNS_URL.equals(key)) {
+                            cachedUrl = null;
+                        }
+                    };
+                    RemoteUtils.sharedPreferences.registerOnSharedPreferenceChangeListener(changeListener);
+                    listenerInitialized = true;
+                }
             }
         }
     }
@@ -126,7 +132,10 @@ public class ProxyDns implements Dns {
         return null;
     }
 
-    private byte[] buildDnsQuery(String domain) {
+    static byte[] buildDnsQuery(String domain) {
+        if (domain == null || domain.isEmpty()) {
+            return new byte[0];
+        }
         var baos = new ByteArrayOutputStream();
         var dos = new DataOutputStream(baos);
 
@@ -147,6 +156,12 @@ public class ProxyDns implements Dns {
             // domain name
             var parts = domain.split("\\.");
             for (var part : parts) {
+                if (part.isEmpty()) {
+                    continue;
+                }
+                if (part.length() > 63) {
+                    return new byte[0];
+                }
                 dos.writeByte(part.length());
                 dos.writeBytes(part);
             }
@@ -163,41 +178,48 @@ public class ProxyDns implements Dns {
         return baos.toByteArray();
     }
 
-    private List<String> parseDnsResponse(byte[] response) {
+    static List<String> parseDnsResponse(byte[] response) {
+        var addresses = new ArrayList<String>();
+        if (response == null || response.length < 12) {
+            return addresses;
+        }
         var buffer = ByteBuffer.wrap(response);
 
-        // Skip transaction ID
+        // Skip transaction ID & flags
         buffer.getShort();
-        // Skip flags
         buffer.getShort();
 
-        var questions = buffer.getShort();
-        var answers = buffer.getShort();
-        // Don't remove
-        /*var authorities = */
+        int questions = buffer.getShort() & 0xFFFF;
+        int answers = buffer.getShort() & 0xFFFF;
+        // Skip authority & additional counts
         buffer.getShort();
-        /*var additionals = */
         buffer.getShort();
 
         // Skip questions section
         for (int i = 0; i < questions; i++) {
-            skipDomainName(buffer);
+            if (!skipDomainName(buffer) || buffer.remaining() < 4) {
+                return addresses;
+            }
             // Skip QTYPE and QCLASS
             buffer.getShort();
             buffer.getShort();
         }
 
-        var addresses = new ArrayList<String>();
         for (int i = 0; i < answers; i++) {
-            skipDomainName(buffer);
+            if (!skipDomainName(buffer) || buffer.remaining() < 10) {
+                return addresses;
+            }
 
-            short type = buffer.getShort();    // TYPE
-            buffer.getShort();                 // CLASS
-            buffer.getInt();                   // TTL
-            int rdLength = buffer.getShort();  // RDLENGTH
+            int type = buffer.getShort() & 0xFFFF;     // TYPE
+            buffer.getShort();                          // CLASS
+            buffer.getInt();                            // TTL
+            int rdLength = buffer.getShort() & 0xFFFF;  // RDLENGTH
 
-            if (type == 1) { // A Record
-                // Convert 4 bytes to IP address
+            if (buffer.remaining() < rdLength) {
+                return addresses;
+            }
+
+            if (type == 1 && rdLength == 4) { // A Record
                 StringBuilder ip = new StringBuilder();
                 for (int j = 0; j < 4; j++) {
                     ip.append(buffer.get() & 0xFF);
@@ -205,7 +227,7 @@ public class ProxyDns implements Dns {
                 }
                 addresses.add(ip.toString());
             } else {
-                // Skip other record types
+                // Skip other record types (or malformed A record)
                 buffer.position(buffer.position() + rdLength);
             }
         }
@@ -213,21 +235,32 @@ public class ProxyDns implements Dns {
         return addresses;
     }
 
-    private void skipDomainName(ByteBuffer buffer) {
-        while (true) {
+    private static boolean skipDomainName(ByteBuffer buffer) {
+        while (buffer.hasRemaining()) {
             int length = buffer.get() & 0xFF;
 
-            // Check if it's a pointer
+            // Check if it's a compression pointer
             if ((length & 0xC0) == 0xC0) {
-                // Skip the second byte of pointer
+                if (!buffer.hasRemaining()) {
+                    return false;
+                }
                 buffer.get();
-                break;
+                return true;
             }
 
-            if (length == 0) break;
+            if ((length & 0xC0) != 0) {
+                return false;
+            }
 
-            // Skip the label
+            if (length == 0) {
+                return true;
+            }
+
+            if (buffer.remaining() < length) {
+                return false;
+            }
             buffer.position(buffer.position() + length);
         }
+        return false;
     }
 }

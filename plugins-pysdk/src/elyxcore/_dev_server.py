@@ -24,7 +24,6 @@ from android_utils import log as logcat
 from android_utils import run_on_ui_thread
 from client_utils import get_last_fragment
 from hook_utils import get_private_field
-from java.io import File
 
 
 def _get_plugin_types():
@@ -122,6 +121,19 @@ class ElyxDevServer:
         return base64.b64encode(zlib.compress(json.dumps(rs).encode(), level=7)).decode()
 
     @staticmethod
+    def _resolve_plugin_path(plugin_dir: str, relative_path: str) -> Path:
+        if not relative_path or not isinstance(relative_path, str):
+            raise ValueError("Path must be a non-empty string")
+        rel = Path(relative_path)
+        if rel.is_absolute():
+            raise ValueError(f"Absolute path is not allowed: {relative_path}")
+        base = Path(plugin_dir).resolve()
+        target = (base / rel).resolve()
+        if target != base and not target.is_relative_to(base):
+            raise ValueError(f"Path traversal outside plugin directory is not allowed: {relative_path}")
+        return target
+
+    @staticmethod
     def _handle_elyx_changes(command: Dict[str, Any], on_complete, custom_on_complete=None):
         try:
             ElyxEngine, ElyxPlugin = _get_plugin_types()
@@ -138,31 +150,29 @@ class ElyxDevServer:
                 event_type = change.get("#")
                 try:
                     if event_type == "deleted":
-                        path = Path(plugin_dir) / change["path"]
+                        path = ElyxDevServer._resolve_plugin_path(plugin_dir, change["path"])
                         if not path.exists():
                             continue
 
-                        if change["is_directory"]:
-                            shutil.rmtree(Path(plugin_dir) / change["path"])
+                        if change.get("is_directory"):
+                            shutil.rmtree(path)
                         else:
-                            os.remove(Path(plugin_dir) / change["path"])
+                            os.remove(path)
                     elif event_type == "created":
-                        path = Path(plugin_dir) / change["path"]
-                        File(str(path.parent)).mkdirs()
+                        path = ElyxDevServer._resolve_plugin_path(plugin_dir, change["path"])
+                        path.parent.mkdir(parents=True, exist_ok=True)
 
                         with open(path, "wb") as f:
                             f.write(base64.b64decode(change["content"]))
                     elif event_type == "moved":
-                        path = Path(plugin_dir) / change["dest_path"]
-                        File(str(path)).mkdirs()
+                        src_path = ElyxDevServer._resolve_plugin_path(plugin_dir, change["path"])
+                        dest_path = ElyxDevServer._resolve_plugin_path(plugin_dir, change["dest_path"])
+                        dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-                        shutil.move(
-                            Path(plugin_dir) / change["path"],
-                            path,
-                        )
+                        shutil.move(str(src_path), str(dest_path))
                     elif event_type == "modified":
-                        path = Path(plugin_dir) / change["path"]
-                        File(str(path)).mkdirs()
+                        path = ElyxDevServer._resolve_plugin_path(plugin_dir, change["path"])
+                        path.parent.mkdir(parents=True, exist_ok=True)
 
                         with open(path, "wb") as f:
                             f.write(base64.b64decode(change["content"]))
@@ -230,35 +240,28 @@ class ElyxDevServer:
             plugin_dir: str = instance.dir_path
 
             response = {}
-            for relpath, file_hash in command.get("data", {}).items():
-                path = Path(plugin_dir).joinpath(relpath)
+            client_files = command.get("data", {})
+            for relpath, file_hash in client_files.items():
+                try:
+                    path = ElyxDevServer._resolve_plugin_path(plugin_dir, relpath)
+                except ValueError:
+                    continue
                 if not path.exists():
                     response["created"] = response.get("created", []) + [relpath]
                 else:
                     if file_hash != ElyxDevServer.get_file_hash(path):
                         response["modified"] = response.get("modified", []) + [relpath]
 
-            def walk(dirpath: str):
-                if "__pycache__" in dirpath:
-                    return
+            for root, dirs, files in os.walk(plugin_dir):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                for file in files:
+                    file_path = os.path.join(root, file)
+                    relpath_ = os.path.relpath(file_path, plugin_dir).replace('\\', '/')
+                    if "__pycache__" in relpath_:
+                        continue
 
-                for root, dirs, files in os.walk(dirpath):
-                    for file in files:
-                        file_path = os.path.join(root, file)
-                        relpath_ = os.path.relpath(file_path, plugin_dir).replace('\\', '/')
-                        if "__pycache__" in relpath_:
-                            continue
-
-                        if relpath_ not in command.get("data", {}):
-                            response["deleted"] = response.get("deleted", []) + [relpath_]
-
-                    for _dir in dirs:
-                        if "__pycache__" in _dir:
-                            continue
-
-                        walk(os.path.join(root, _dir))
-
-            walk(plugin_dir)
+                    if relpath_ not in client_files:
+                        response["deleted"] = response.get("deleted", []) + [relpath_]
             if not custom_on_complete:
                 on_complete(response)
             else:

@@ -32,6 +32,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -39,6 +41,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 
@@ -51,6 +54,9 @@ public class SubscriptionsManager {
     private static final String KEY_LEGACY_CONTENT = "content_";
     private static final int MAX_REDIRECTS = 3;
     private static final Pattern redirectPattern = Pattern.compile("!\\s*Redirect:\\s*(\\S+)");
+    private static final Pattern titlePattern = Pattern.compile("!\\s*Title:\\s*(.+)");
+    private static final Pattern homepagePattern = Pattern.compile("!\\s*Homepage:\\s*(.+)");
+    private static final Pattern expiresPattern = Pattern.compile("!\\s*Expires:\\s*(.+)");
     private static SubscriptionsManager instance;
     private final DispatchQueue queue;
     private final OkHttpClient client;
@@ -75,8 +81,31 @@ public class SubscriptionsManager {
         if (!dir.exists()) {
             dir.mkdirs();
         }
-        var name = Base64.encodeToString(url.getBytes(StandardCharsets.UTF_8), Base64.URL_SAFE | Base64.NO_WRAP);
-        return new File(dir, name + ".txt");
+        var target = new File(dir, hashUrl(url) + ".txt");
+        if (!target.exists()) {
+            var legacyName = Base64.encodeToString(url.getBytes(StandardCharsets.UTF_8), Base64.URL_SAFE | Base64.NO_WRAP);
+            if (legacyName.length() <= 200) {
+                var legacyFile = new File(dir, legacyName + ".txt");
+                if (legacyFile.isFile()) {
+                    legacyFile.renameTo(target);
+                }
+            }
+        }
+        return target;
+    }
+
+    private static String hashUrl(String url) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256").digest(url.getBytes(StandardCharsets.UTF_8));
+            var sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
     public void update(@NonNull String[] defaultUrls, @Nullable Runnable onComplete) {
@@ -207,12 +236,14 @@ public class SubscriptionsManager {
 
                 var redirectUrl = extractRedirect(content);
                 if (redirectUrl != null) {
-                    if (redirects >= MAX_REDIRECTS || !fetchSubscription(redirectUrl, redirects + 1)) {
+                    var parsedRedirect = HttpUrl.parse(redirectUrl);
+                    if (parsedRedirect == null || !parsedRedirect.isHttps()
+                            || redirects >= MAX_REDIRECTS || !fetchSubscription(parsedRedirect.toString(), redirects + 1)) {
                         return false;
                     }
                     unsubscribe(url);
                     synchronized (lock) {
-                        prefs.edit().putString(KEY_REDIRECT + url, redirectUrl).apply();
+                        prefs.edit().putString(KEY_REDIRECT + url, parsedRedirect.toString()).apply();
                     }
                     return true;
                 }
@@ -241,8 +272,8 @@ public class SubscriptionsManager {
     }
 
     private FilterMetadata parseMetadata(String url, String content) {
-        var title = extractMetadataValue(content, "Title");
-        var homepage = extractMetadataValue(content, "Homepage");
+        var title = extractMetadataValue(titlePattern, content);
+        var homepage = extractMetadataValue(homepagePattern, content);
         var rulesCount = countRules(content);
         var expires = calculateExpiration(content);
 
@@ -255,26 +286,34 @@ public class SubscriptionsManager {
         );
     }
 
-    private String extractMetadataValue(String content, String key) {
-        var pattern = Pattern.compile("!\\s*" + key + ":\\s*(.+)");
+    private String extractMetadataValue(Pattern pattern, String content) {
         var matcher = pattern.matcher(content);
         return matcher.find() ? matcher.group(1).trim() : null;
     }
 
     private int countRules(String content) {
         var count = 0;
-        var lines = content.split("\n");
-        for (var line : lines) {
-            line = line.trim();
-            if (!line.isEmpty() && !line.startsWith("!")) {
+        var length = content.length();
+        var start = 0;
+        while (start < length) {
+            var end = content.indexOf('\n', start);
+            if (end < 0) {
+                end = length;
+            }
+            var first = start;
+            while (first < end && content.charAt(first) <= ' ') {
+                first++;
+            }
+            if (first < end && content.charAt(first) != '!') {
                 count++;
             }
+            start = end + 1;
         }
         return count;
     }
 
     private long calculateExpiration(String content) {
-        var expires = extractMetadataValue(content, "Expires");
+        var expires = extractMetadataValue(expiresPattern, content);
         if (expires == null) {
             return System.currentTimeMillis() + TimeUnit.DAYS.toMillis(5);
         }

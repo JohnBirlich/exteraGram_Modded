@@ -11,6 +11,7 @@
 import _sdk_version
 _sdk_version.Z.c()
 
+import codecs
 import enum
 import json
 import os
@@ -99,10 +100,10 @@ class DevServer:
             log(f"Server already running on localabstract:{cls.SOCKET_NAME}")
             return cls._server_thread
 
+        cls._is_running = True
         cls._server_thread = threading.Thread(target=cls._server_thread_function)
         cls._server_thread.daemon = True
         cls._server_thread.start()
-        cls._is_running = True
         _set_dev_mode(True)
         log(f"Server started in background thread on localabstract:{cls.SOCKET_NAME}")
         return cls._server_thread
@@ -218,8 +219,15 @@ class DevServer:
 
     @classmethod
     def _process_buffer(cls, buffer: bytes, client_socket: socket.socket) -> bytes:
-        buffer_str = buffer.decode("utf-8", errors="replace")
+        try:
+            buffer_str, decoded_bytes = codecs.utf_8_decode(buffer, "strict", False)
+            used_replace = False
+        except UnicodeDecodeError:
+            buffer_str, decoded_bytes = codecs.utf_8_decode(buffer, "replace", False)
+            used_replace = True
+
         pos = 0
+        decoder = json.JSONDecoder()
 
         while pos < len(buffer_str):
             while pos < len(buffer_str) and buffer_str[pos].isspace():
@@ -229,13 +237,18 @@ class DevServer:
                 break
 
             try:
-                json_obj, end_pos = json.JSONDecoder().raw_decode(buffer_str[pos:])
+                json_obj, end_pos = decoder.raw_decode(buffer_str[pos:])
                 cls._process_command(json_obj, client_socket)
                 pos += end_pos
             except json.JSONDecodeError:
                 break
 
-        return buffer[len(buffer_str[:pos].encode("utf-8")) :]
+        if pos >= len(buffer_str):
+            return buffer[decoded_bytes:]
+        if not used_replace:
+            consumed = len(buffer_str[:pos].encode("utf-8"))
+            return buffer[consumed:]
+        return buffer[decoded_bytes:] if pos > 0 else buffer
 
     @classmethod
     def _process_command(cls, command: Dict[str, Any], client_socket: socket.socket):

@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-sdk-tests:
+    name: Python SDK Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Python SDK unit tests
+        run: python -m unittest discover -s plugins-pysdk/tests -v
+
+      - name: Verify Python SDK packaging script
+        run: |
+          python plugins-pysdk/tools/build_sdk.py \
+            --out /tmp/pysdk-check \
+            --channel stable \
+            --python 3.11 \
+            --abi arm64-v8a
+          test -f /tmp/pysdk-check/plugins_pysdk/v.txt
+          test -f /tmp/pysdk-check/plugins_pysdk/sdk-arm64-v8a.zip
+
+  android-unit-tests:
+    name: Android JVM Unit Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;29.0.14206865
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          validate-wrappers: false
+
+      - name: Prepare API_KEYS
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+          MAPS_V2_API: ${{ secrets.MAPS_V2_API }}
+        run: |
+          cat > API_KEYS <<EOF
+          APP_ID=${APP_ID:-0}
+          APP_HASH="${APP_HASH:-}"
+          MAPS_V2_API=${MAPS_V2_API:-}
+          EOF
+
+      - name: Run JVM unit tests
+        env:
+          BUILD_PYTHON: python3.11
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x ./gradlew
+          set -o pipefail
+          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest \
+            -Dorg.gradle.jvmargs="-Xmx4096M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-test.log
+
+      - name: Report Gradle failure details on PR
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "### Android JVM Unit Tests Failure Details"
+            echo '```text'
+            find TMessagesProj/build/test-results -name "TEST-*.xml" -exec grep -l -E "<failure|<error" {} + | xargs -r head -n 120 || true
+            echo "---"
+            tail -n 80 /tmp/gradle-test.log || true
+            echo '```'
+          } > /tmp/failure-comment.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/failure-comment.md

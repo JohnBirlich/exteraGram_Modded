@@ -66,6 +66,10 @@ Java_com_exteragram_messenger_plugins_utils_NativeCrashHandler_init(JNIEnv* env,
     if (g_initialized) {
         return;
     }
+    if (flagPath == nullptr) {
+        __android_log_print(ANDROID_LOG_WARN, TAG, "Null native crash flag path.");
+        return;
+    }
 
     jsize path_length = env->GetStringUTFLength(flagPath);
     if (path_length <= 0 || path_length >= static_cast<jsize>(sizeof(g_crash_flag_path))) {

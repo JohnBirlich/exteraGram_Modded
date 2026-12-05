@@ -129,7 +129,7 @@ public class RemoteUtils {
 
             for (int i = messages.messages.size() - 1; i >= 0; i--) {
                 TLRPC.Message msg = messages.messages.get(i);
-                if (msg instanceof TLRPC.TL_message) {
+                if (msg instanceof TLRPC.TL_message && msg.message != null) {
                     if (msg.message.startsWith(RemoteUtils.REMOTE_CONFIG_TAG)) {
                         sawConfigMessage = true;
                         String[] split = msg.message.split("\n");
@@ -199,11 +199,19 @@ public class RemoteUtils {
             try {
                 return Long.parseLong(value);
             } catch (NumberFormatException ignored) {
-                return Float.parseFloat(value);
+                try {
+                    return Float.parseFloat(value);
+                } catch (NumberFormatException ignoredAgain) {
+                    return value;
+                }
             }
         }
         if (value.matches("-?\\d+(\\.\\d+)")) {
-            return Float.parseFloat(value);
+            try {
+                return Float.parseFloat(value);
+            } catch (NumberFormatException ignored) {
+                return value;
+            }
         }
         if (value.equalsIgnoreCase("true")) {
             return true;

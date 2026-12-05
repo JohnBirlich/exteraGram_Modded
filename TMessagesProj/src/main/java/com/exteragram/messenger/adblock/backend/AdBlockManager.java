@@ -97,6 +97,7 @@ public class AdBlockManager {
             return;
         }
         if (!RemoteUtils.getBooleanConfigValue(RemoteUtils.USE_ADBLOCK, false) || !NativeAdBlock.loadLibraries()) {
+            readyCallbacks.clear();
             return;
         }
         if (onReady != null) {

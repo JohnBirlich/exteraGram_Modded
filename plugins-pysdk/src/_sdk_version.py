@@ -177,7 +177,10 @@ def setup_hooks():
         class CleanupPluginHook:
             def before_hooked_method(self, param):
                 if id := param.args[0]:
-                    param.thisObject.engines.get("python").basePluginClass._cleanup(id)
+                    engine = param.thisObject.engines.get("python")
+                    base_cls = getattr(engine, "basePluginClass", None)
+                    if base_cls is not None:
+                        base_cls._cleanup(id)
   
         unhooks.append(XposedBridge.hookMethod(
             PluginsController.getClass().getDeclaredMethod("cleanupPlugin", String.getClass()),
