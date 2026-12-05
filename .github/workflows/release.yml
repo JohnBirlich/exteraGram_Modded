@@ -117,7 +117,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest --no-daemon --stacktrace
+          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest :TMessagesProj:testFullBetaDebugUnitTest \
+            -Dorg.gradle.jvmargs="-Xmx4096M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --no-daemon --stacktrace
 
       - name: Build Full & Lite Release APKs
         env:
@@ -129,6 +131,7 @@ jobs:
             :TMessagesProj:assembleLiteAfatRelease \
             :TMessagesProj:assembleFullArm64Release \
             :TMessagesProj:assembleLiteArm64Release \
+            -Dorg.gradle.jvmargs="-Xmx4096M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             --no-daemon --stacktrace
 
       - name: Collect APKs and generate SHA256SUMS
