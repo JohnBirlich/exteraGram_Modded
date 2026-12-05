@@ -148,9 +148,10 @@ jobs:
             echo "SIGNING_KEYSTORE_BASE64 not set; generating temporary CI signing keystore for installable APKs."
             STORE_PW="extera_ci_store_pass"
             KEY_ALIAS="extera_ci"
-            KEY_PW="extera_ci_key_pass"
+            KEY_PW="$STORE_PW"
             keytool -genkeypair -v \
               -keystore TMessagesProj/config/exteraGram.jks \
+              -storetype PKCS12 \
               -storepass "$STORE_PW" \
               -alias "$KEY_ALIAS" \
               -keypass "$KEY_PW" \
