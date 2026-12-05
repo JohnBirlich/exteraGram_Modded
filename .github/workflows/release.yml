@@ -19,14 +19,23 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   test:
     name: Run Tests
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with submodules
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -36,11 +45,60 @@ jobs:
       - name: Run Python SDK unit tests
         run: python -m unittest discover -s plugins-pysdk/tests -v
 
-  build-apks:
-    name: Build Release APKs
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;29.0.14206865
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          validate-wrappers: false
+
+      - name: Prepare API_KEYS
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+          MAPS_V2_API: ${{ secrets.MAPS_V2_API }}
+        run: |
+          cat > API_KEYS <<EOF
+          APP_ID=${APP_ID:-0}
+          APP_HASH="${APP_HASH:-}"
+          MAPS_V2_API=${MAPS_V2_API:-}
+          EOF
+
+      - name: Run Android JVM Unit Tests
+        env:
+          BUILD_PYTHON: python3.11
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest \
+            -Dorg.gradle.jvmargs="-Xmx3072M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --no-daemon --stacktrace
+
+  build-apk:
+    name: Build ${{ matrix.variant }}
     needs: test
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - FullAfatRelease
+          - LiteAfatRelease
+          - FullArm64Release
+          - LiteArm64Release
     steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
         with:
@@ -111,41 +169,67 @@ jobs:
           SIGNING_KEY_PASSWORD=$KEY_PW
           EOF
 
-      - name: Run Android JVM Unit Tests
+      - name: Build ${{ matrix.variant }} APK
         env:
           BUILD_PYTHON: python3.11
           GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest \
-            -Dorg.gradle.jvmargs="-Xmx4096M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
-            --no-daemon --stacktrace
+          set -o pipefail
+          ./gradlew ":TMessagesProj:assemble${{ matrix.variant }}" \
+            -Dorg.gradle.jvmargs="-Xmx3072M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-release.log
 
-      - name: Build Full & Lite Release APKs
+      - name: Report build failure diagnostics
+        if: failure()
         env:
-          BUILD_PYTHON: python3.11
           GH_TOKEN: ${{ github.token }}
         run: |
-          ./gradlew \
-            :TMessagesProj:assembleFullAfatRelease \
-            :TMessagesProj:assembleLiteAfatRelease \
-            :TMessagesProj:assembleFullArm64Release \
-            :TMessagesProj:assembleLiteArm64Release \
-            -Dorg.gradle.jvmargs="-Xmx4096M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
-            --no-daemon --stacktrace
+          df -h
+          PR_NUM=$(gh pr list --state all --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$PR_NUM" ]; then
+            {
+              echo "### Release Build Failure (${{ matrix.variant }})"
+              echo '```text'
+              tail -n 100 /tmp/gradle-release.log || true
+              echo '```'
+            } > /tmp/release-failure.md
+            gh pr comment "$PR_NUM" --body-file /tmp/release-failure.md || true
+          fi
 
-      - name: Collect APKs and generate SHA256SUMS
+      - name: Collect APK
         run: |
           mkdir -p release-assets
           find TMessagesProj/build/outputs/apk -type f -name "*.apk" -exec cp -v {} release-assets/ \;
-          (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh release-assets
 
-      - name: Upload APK build artifacts
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: exteragram-apks
-          path: release-assets/*
+          name: apk-${{ matrix.variant }}
+          path: release-assets/*.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: apk-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum *.apk > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
 
       - name: Determine release tag
         id: meta
@@ -181,10 +265,10 @@ jobs:
           - **Backups & Config (`InvisibleEncryptor`, `PreferencesUtils`, `RemoteUtils`, `AppUtils`)**: fixed empty-string round-tripping, added null guards on backup/config parsing, and hardened version comparisons against pre-release suffixes.
 
           #### Included Variants
-          - `exteraGram-full-universal-*.apk` — Full build with embedded Python Plugins SDK (armeabi-v7a + arm64-v8a)
-          - `exteraGram-lite-universal-*.apk` — Lite build without Python engine (armeabi-v7a + arm64-v8a)
-          - `exteraGram-full-arm64-v8a-*.apk` — Full build (arm64-v8a)
-          - `exteraGram-lite-arm64-v8a-*.apk` — Lite build (arm64-v8a)
+          - `exteraGram-full-universal-*.apk` — Full build with embedded Python Plugins SDK (`armeabi-v7a` + `arm64-v8a`)
+          - `exteraGram-lite-universal-*.apk` — Lite build without Python engine (`armeabi-v7a` + `arm64-v8a`)
+          - `exteraGram-full-arm64-v8a-*.apk` — Full build (`arm64-v8a`)
+          - `exteraGram-lite-arm64-v8a-*.apk` — Lite build (`arm64-v8a`)
           - `SHA256SUMS.txt` — SHA-256 checksums
           EOF
 
