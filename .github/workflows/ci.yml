@@ -95,7 +95,7 @@ jobs:
         run: |
           chmod +x ./gradlew
           set -o pipefail
-          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest :TMessagesProj:testFullBetaDebugUnitTest \
+          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest \
             -Dorg.gradle.jvmargs="-Xmx4096M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-test.log
 

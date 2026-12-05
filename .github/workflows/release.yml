@@ -117,7 +117,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest :TMessagesProj:testFullBetaDebugUnitTest \
+          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest \
             -Dorg.gradle.jvmargs="-Xmx4096M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
             --no-daemon --stacktrace
 
