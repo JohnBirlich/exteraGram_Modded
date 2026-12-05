@@ -42,6 +42,9 @@ jobs:
   android-unit-tests:
     name: Android JVM Unit Tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
@@ -66,6 +69,7 @@ jobs:
             platform-tools
             platforms;android-36
             build-tools;36.0.0
+            ndk;29.0.14206865
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -90,4 +94,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest --no-daemon --stacktrace
+          set -o pipefail
+          ./gradlew :TMessagesProj:testLiteBetaDebugUnitTest \
+            -Dorg.gradle.jvmargs="-Xmx4096M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-test.log
+
+      - name: Report Gradle failure details on PR
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "### Android JVM Unit Tests Failure Tail"
+            echo '```text'
+            tail -n 120 /tmp/gradle-test.log || true
+            echo '```'
+          } > /tmp/failure-comment.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/failure-comment.md
